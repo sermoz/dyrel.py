@@ -38,18 +38,20 @@ async def serve_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
     try:
         await _serve_client(cli)
     except CloseClientConnection:
-        logger.info("Disconnecting from '%s'", cli.name)
+        pass
     except Exception:
         logger.exception(
             "Unhandled exception for client '%s', disconnecting", cli.name or "?"
         )
     finally:
+        logger.info("Disconnecting from '%s'", cli.name)
+
         writer.close()
         await writer.wait_closed()
 
 
 async def _serve_client(cli: LspClient):
-    while True:
+    while not cli.is_shutdown_requested:
         msg_bytes = await extract_message(cli)
 
         if msg_bytes is None:
@@ -74,13 +76,13 @@ async def _serve_client(cli: LspClient):
         envelope = parse_envelope(msg_json)
 
         match envelope:
-            case InvalidIgnoredMessage(message):
+            case InvalidNonreplyableMessage(message):
                 logger.warning(
                     "Invalid RPC message (no response to send back): %s", message
                 )
                 continue
 
-            case InvalidRequestishMessage(id, message):
+            case InvalidReplyableMessage(id, message):
                 logger.warning("Invalid RPC message: %s", message)
                 await cli.write_message(
                     lsp.ResponseErrorMessage(
@@ -104,7 +106,7 @@ async def _serve_client(cli: LspClient):
                 else:
                     logger.info("<-- NOT '%s'", method)
 
-                await process_request_or_notification(cli, msg_json, id, method)
+                await process_request(cli, msg_json, id, method)
 
             case _:
                 assert_never(envelope)
@@ -176,24 +178,27 @@ class ResponseMessage:
 
 
 @dataclass(frozen=True, slots=True)
-class InvalidRequestishMessage:
+class InvalidReplyableMessage:
     id: int | str | None
     message: str
 
 
 @dataclass(frozen=True, slots=True)
-class InvalidIgnoredMessage:
+class InvalidNonreplyableMessage:
     message: str
 
 
 MessageEnvelope: TypeAlias = (
-    RequestMessage | ResponseMessage | InvalidRequestishMessage | InvalidIgnoredMessage
+    RequestMessage
+    | ResponseMessage
+    | InvalidReplyableMessage
+    | InvalidNonreplyableMessage
 )
 
 
 def parse_envelope(msg: Any) -> MessageEnvelope:
     if not isinstance(msg, dict):
-        return InvalidRequestishMessage(id=None, message="Message is not a JSON object")
+        return InvalidReplyableMessage(id=None, message="Message is not a JSON object")
 
     if "id" in msg:
         responsish = "method" not in msg and ("result" in msg or "error" in msg)
@@ -203,16 +208,16 @@ def parse_envelope(msg: Any) -> MessageEnvelope:
             if type(msg["id"]) is int:
                 return ResponseMessage(id=msg["id"])
             else:
-                return InvalidIgnoredMessage(
+                return InvalidNonreplyableMessage(
                     f"Invalid message ID: got '{type(msg['id']).__name__}', expected int"
                 )
         elif not isinstance(msg["id"], (str, int)):
-            return InvalidRequestishMessage(
+            return InvalidReplyableMessage(
                 id=None,
                 message=f"Invalid message ID: got '{type(msg['id']).__name__}', expected int or str",
             )
         elif not ("method" in msg and isinstance(msg["method"], str)):
-            return InvalidRequestishMessage(
+            return InvalidReplyableMessage(
                 id=msg["id"],
                 message="Method is missing or invalid",
             )
@@ -225,12 +230,12 @@ def parse_envelope(msg: Any) -> MessageEnvelope:
         if isinstance(msg["method"], str):
             return RequestMessage(id=None, method=msg["method"])
         else:
-            return InvalidIgnoredMessage("Method is missing or invalid")
+            return InvalidNonreplyableMessage("Method is missing or invalid")
     else:
-        return InvalidRequestishMessage(id=None, message="Invalid message")
+        return InvalidReplyableMessage(id=None, message="Invalid message")
 
 
-async def process_request_or_notification(
+async def process_request(
     cli: LspClient, msg_json, req_id: int | str | None, method: str
 ):
     """Process 'msg_json' which is assumed to be either request or notification.
@@ -240,7 +245,7 @@ async def process_request_or_notification(
     resp = None
 
     try:
-        resp = await _process_req_not(cli, msg_json, req_id, method)
+        resp = await _process_request(cli, msg_json, req_id, method)
     except LspError as exc:
         logger.warning("Got LSP exception while handling '%s'", method, exc_info=True)
 
@@ -268,7 +273,7 @@ async def process_request_or_notification(
         await cli.write_message(resp, req_method=method)
 
 
-async def _process_req_not(
+async def _process_request(
     cli: LspClient,
     msg_json,
     req_id: int | str | None,
@@ -303,11 +308,11 @@ async def _process_req_not(
         logger.warning("Request '%s' sent before initialization", req.method)
         raise LspError("Server not initialized", code=lsp.ErrorCodes.ServerNotInitialized)
 
-    if req.method not in METHOD_HANDLERS:
-        raise LspError("Cannot handle this method", code=lsp.ErrorCodes.MethodNotFound)
-
     if cli.is_initialized and req.method == lsp.INITIALIZE:
         raise LspError("Server already initialized")
+
+    if req.method not in METHOD_HANDLERS:
+        raise LspError("Cannot handle this method", code=lsp.ErrorCodes.MethodNotFound)
 
     result = METHOD_HANDLERS[req.method](cli, req.params)
 

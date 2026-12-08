@@ -18,6 +18,7 @@ class LspClient:
     writer: asyncio.StreamWriter
 
     is_initialized: bool = False
+    is_shutdown_requested: bool = False
     name: str = "<uninitialized>"
     next_req_id: int = 1
     pending_requests: dict = field(default_factory=dict)

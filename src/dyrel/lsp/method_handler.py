@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from lsprotocol import types as lsp
 
 if TYPE_CHECKING:
     from dyrel.lsp.client import LspClient
+
+
+logger = logging.getLogger("dyrel.lsp")
 
 
 METHOD_HANDLERS = {}
@@ -36,6 +40,12 @@ def on_initialize(cli: LspClient, params: lsp.InitializeParams) -> lsp.Initializ
             # position_encoding="utf-16",
         ),
     )
+
+
+@handler(lsp.SHUTDOWN)
+def on_shutdown(cli: LspClient, params: None) -> None:
+    logger.warning("Client '%s' wants to shut down", cli.name)
+    cli.is_shutdown_requested = True
 
 
 def register_capabilities(client: LspClient):
