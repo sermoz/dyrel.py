@@ -256,7 +256,7 @@ async def process_request(
                 ),
             )
     except Exception:
-        logger.exception("Got unhandled exception while handling '%s'", method)
+        logger.exception("Got unhandled exception while processing '%s'", method)
 
         if method_is_request(method):
             resp = lsp.ResponseErrorMessage(
