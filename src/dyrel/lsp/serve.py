@@ -51,7 +51,7 @@ async def serve_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
 
 
 async def _serve_client(cli: LspClient):
-    while not cli.is_shutdown_requested:
+    while not cli.should_stop:
         msg_bytes = await extract_message(cli)
 
         if msg_bytes is None:
@@ -245,11 +245,9 @@ async def process_request(
     resp = None
 
     try:
-        resp = await _process_request(cli, msg_json, req_id, method)
+        resp = await _process_request(cli, msg_json, method)
     except LspError as exc:
-        logger.warning("Got LSP exception while handling '%s'", method, exc_info=True)
-
-        if req_id is not None:
+        if method_is_request(method):
             resp = lsp.ResponseErrorMessage(
                 id=req_id,
                 error=lsp.ResponseError(
@@ -260,7 +258,7 @@ async def process_request(
     except Exception:
         logger.exception("Got unhandled exception while handling '%s'", method)
 
-        if req_id is not None:
+        if method_is_request(method):
             resp = lsp.ResponseErrorMessage(
                 id=req_id,
                 error=lsp.ResponseError(
@@ -273,12 +271,19 @@ async def process_request(
         await cli.write_message(resp, req_method=method)
 
 
-async def _process_request(
-    cli: LspClient,
-    msg_json,
-    req_id: int | str | None,
-    method: str,
-) -> lsp.RESPONSES | None:
+def method_is_request(method: str) -> bool:
+    """Is the given method a request as opposed to notification?
+
+    NOTE: for unrecognized methods, we consider them requests as they need a response.
+    """
+    if method not in lsp.METHOD_TO_TYPES:
+        return True
+
+    _req_cls, resp_cls, _params_cls, _reg_opts = lsp.METHOD_TO_TYPES[method]
+    return resp_cls is not None
+
+
+async def _process_request(cli: LspClient, msg_json, method: str) -> lsp.RESPONSES | None:
     try:
         req_cls, resp_cls, _params_cls, _reg_opts = lsp.METHOD_TO_TYPES[method]
     except KeyError as exc:
@@ -287,36 +292,26 @@ async def _process_request(
         ) from exc
 
     try:
-        req = lsp_converter.structure(msg_json, req_cls)
+        msg = lsp_converter.structure(msg_json, req_cls)
     except Exception as exc:
         raise LspError(
             f"Request does not conform to the provided method '{method}'",
             code=lsp.ErrorCodes.InvalidRequest,
         ) from exc
 
-    if not resp_cls:
-        # We currently don't handle any notifications.
-
-        # TODO: remember to handle the case when `not cli.is_initialized`: we should
-        # log and ignore this notification.
-        return
-
-    # This is a request -> needs response
-    req = cast("lsp.REQUESTS", req)
-
-    if not cli.is_initialized and req.method != lsp.INITIALIZE:
-        logger.warning("Request '%s' sent before initialization", req.method)
+    if not cli.is_initialized and method != (lsp.INITIALIZE if resp_cls else lsp.EXIT):
         raise LspError("Server not initialized", code=lsp.ErrorCodes.ServerNotInitialized)
 
-    if cli.is_initialized and req.method == lsp.INITIALIZE:
-        raise LspError("Server already initialized")
-
-    if req.method not in METHOD_HANDLERS:
+    if msg.method not in METHOD_HANDLERS:
         raise LspError("Cannot handle this method", code=lsp.ErrorCodes.MethodNotFound)
 
-    result = METHOD_HANDLERS[req.method](cli, req.params)
-
-    return resp_cls(id=req.id, result=result)
+    if resp_cls:
+        msg = cast("lsp.REQUESTS", msg)
+        result = METHOD_HANDLERS[msg.method](cli, msg.params)
+        return resp_cls(id=msg.id, result=result)
+    else:
+        METHOD_HANDLERS[msg.method](cli, msg.params)
+        return None
 
 
 # @lsp_server.feature(lsp.TEXT_DOCUMENT_HOVER)

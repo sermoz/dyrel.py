@@ -75,7 +75,7 @@ LOGGING_CONFIG = {
     },
     "formatters": {
         "default": {
-            "format": "%(asctime)s %(levelname)s %(filename)s:%(lineno)d: %(message)s"
+            "format": "%(asctime)s %(name)s %(levelname)-5s: %(message)s",
         }
     },
 }
