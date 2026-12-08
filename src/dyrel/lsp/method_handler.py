@@ -27,6 +27,8 @@ def on_initialize(cli: LspClient, params: lsp.InitializeParams) -> lsp.Initializ
     if params.client_info:
         cli.name = params.client_info.name
 
+    cli.is_initialized = True
+
     return lsp.InitializeResult(
         server_info=lsp.ServerInfo(name="Dyrel", version="0.1"),
         capabilities=lsp.ServerCapabilities(

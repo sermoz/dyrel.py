@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging.config
 import re
+import sys
 from dataclasses import dataclass
 from typing import Any, TypeAlias, assert_never, cast
 
@@ -36,9 +37,11 @@ async def serve_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
 
     try:
         await _serve_client(cli)
+    except CloseClientConnection:
+        logger.info("Disconnecting from '%s'", cli.name)
     except Exception:
         logger.exception(
-            "Unhandled exception in client '%s', disconnecting", cli.name or "?"
+            "Unhandled exception for client '%s', disconnecting", cli.name or "?"
         )
     finally:
         writer.close()
@@ -50,7 +53,6 @@ async def _serve_client(cli: LspClient):
         msg_bytes = await extract_message(cli)
 
         if msg_bytes is None:
-            logger.warning("Could not extract RPC message header, disconnecting")
             return
 
         try:
@@ -97,7 +99,7 @@ async def _serve_client(cli: LspClient):
                 continue
 
             case RequestMessage(id, method):
-                if id:
+                if id is not None:
                     logger.info("<-- REQ #%s '%s'", id, method)
                 else:
                     logger.info("<-- NOT '%s'", method)
@@ -108,30 +110,30 @@ async def _serve_client(cli: LspClient):
                 assert_never(envelope)
 
 
-async def extract_message(cli: LspClient) -> bytes | None:
+async def extract_message(cli: LspClient) -> bytes:
     headers = await read_headers(cli.reader)
 
     try:
         content_length = int(headers[b"Content-Length"])
     except KeyError:
         logger.warning("No 'Content-Length' header in the message")
-        return None
+        raise CloseClientConnection from sys.exception()
     except ValueError:
         logger.warning(
-            "Invalid 'Content-Length' header: %.500r",
+            "Invalid 'Content-Length' header: %r",
             headers[b"Content-Length"],
         )
-        return None
+        raise CloseClientConnection from sys.exception()
 
     if not 0 < content_length < MAX_RPC_MESSAGE_LENGTH:
         logger.warning("'Content-Length' is out of reasonable range: %d", content_length)
-        return None
+        raise CloseClientConnection
 
     try:
         return await cli.reader.readexactly(content_length)
     except asyncio.IncompleteReadError:
         logger.info("Client abruptly disconnected before we received the whole message")
-        return None
+        raise CloseClientConnection from sys.exception()
 
 
 RE_HEADER = re.compile(rb"([^:]+?): (.+)\r\n")
@@ -144,7 +146,7 @@ async def read_headers(reader: asyncio.StreamReader) -> dict[bytes, bytes]:
         line = await reader.readline()
 
         if not line.endswith(b"\n"):
-            # Client disconnected, possibly mid-header
+            logger.warning("Client disconnected mid-header: %r", line)
             raise CloseClientConnection
 
         if line == b"\r\n":
@@ -153,7 +155,7 @@ async def read_headers(reader: asyncio.StreamReader) -> dict[bytes, bytes]:
         mres = re.fullmatch(RE_HEADER, line)
 
         if mres is None:
-            logger.warning("Failed to parse LSP client header: %.500r", line)
+            logger.warning("Failed to parse RPC message header: %r", line)
             raise CloseClientConnection
 
         header, value = mres.groups()
@@ -240,7 +242,7 @@ async def process_request_or_notification(
     try:
         resp = await _process_req_not(cli, msg_json, req_id, method)
     except LspError as exc:
-        logger.warning("Got LSP exception while handling '%s'", exc_info=True)
+        logger.warning("Got LSP exception while handling '%s'", method, exc_info=True)
 
         if req_id is not None:
             resp = lsp.ResponseErrorMessage(

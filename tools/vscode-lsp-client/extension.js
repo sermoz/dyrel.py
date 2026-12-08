@@ -50,14 +50,17 @@ async function restart() {
     });
   };
 
+  function buildDocumentSelector() {
+    const dirs = vscode.workspace.getConfiguration('dyrel').get('dirs', []);
+    return dirs.map(dir => ({
+      scheme: 'file',
+      language: 'python',
+      pattern: `${wsRoot.uri.fsPath}/${dir.replace(/^\/+|\/+$/g, '')}/*.py`
+    }));
+  }
+
   const clientOptions = {
-    documentSelector: [
-      {
-        scheme: 'file',
-        language: 'python',
-        pattern: `${wsRoot.uri.fsPath}/sample/*.py`
-      },
-    ],
+    documentSelector: buildDocumentSelector(),
     errorHandler: {
       error: { action: ErrorAction.Shutdown },
       closed: {action: CloseAction.DoNotRestart, handled: true }
