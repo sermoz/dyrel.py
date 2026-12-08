@@ -5,9 +5,8 @@ import json
 import logging.config
 import re
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, TypeAlias, assert_never, cast
 
-import cattrs
 import lsprotocol.converters
 from lsprotocol import types as lsp
 
@@ -35,40 +34,81 @@ async def serve_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
 
     cli = LspClient(reader, writer)
 
-    while True:
-        message = await extract_rpc_message(cli)
+    try:
+        await _serve_client(cli)
+    except Exception:
+        logger.exception(
+            "Unhandled exception in client '%s', disconnecting", cli.name or "?"
+        )
+    finally:
+        writer.close()
+        await writer.wait_closed()
 
-        if message is None:
-            logger.info("LSP client '%s' disconnecting", cli.name or "?")
+
+async def _serve_client(cli: LspClient):
+    while True:
+        msg_bytes = await extract_message(cli)
+
+        if msg_bytes is None:
+            logger.warning("Could not extract RPC message header, disconnecting")
             return
 
         try:
-            resp = await process_rpc_message(cli, message)
-        except LspError as exc:
-            resp = lsp.ResponseErrorMessage(
-                id=cli.req_id,
-                error=lsp.ResponseError(code=exc.code, message=str(exc)),
+            msg_json = json.loads(msg_bytes)
+        except json.JSONDecodeError:
+            logger.warning("Client message JSON parse error", exc_info=True)
+            await cli.write_message(
+                lsp.ResponseErrorMessage(
+                    error=lsp.ResponseError(
+                        code=lsp.ErrorCodes.ParseError,
+                        message="Could not parse the message as JSON",
+                    )
+                )
             )
-        except Exception:
-            logger.exception(
-                "Unhandled exception while handling method '%s'", cli.req_method or "?"
-            )
+            continue
 
-            resp = lsp.ResponseErrorMessage(
-                id=cli.req_id,
-                error=lsp.ResponseError(
-                    code=lsp.ErrorCodes.InternalError,
-                    message="Server-side error. Please fix Dyrel!",
-                ),
-            )
+        logger.debug("       <- %s", msg_json)
 
-        if resp:
-            await write_response(cli.writer, resp, method=cli.req_method)
+        envelope = parse_envelope(msg_json)
 
-        cli.req_id = cli.req_method = None
+        match envelope:
+            case InvalidIgnoredMessage(message):
+                logger.warning(
+                    "Invalid RPC message (no response to send back): %s", message
+                )
+                continue
+
+            case InvalidRequestishMessage(id, message):
+                logger.warning("Invalid RPC message: %s", message)
+                await cli.write_message(
+                    lsp.ResponseErrorMessage(
+                        id=id,
+                        error=lsp.ResponseError(
+                            code=lsp.ErrorCodes.InvalidRequest,
+                            message=message,
+                        ),
+                    )
+                )
+                continue
+
+            case ResponseMessage(id):
+                logger.info("<-- %s #%s", "RES" if "result" in msg_json else "ERR", id)
+                logger.error("Got a response from the client, we don't handle them yet")
+                continue
+
+            case RequestMessage(id, method):
+                if id:
+                    logger.info("<-- REQ #%s '%s'", id, method)
+                else:
+                    logger.info("<-- NOT '%s'", method)
+
+                await process_request_or_notification(cli, msg_json, id, method)
+
+            case _:
+                assert_never(envelope)
 
 
-async def extract_rpc_message(cli: LspClient) -> bytes | None:
+async def extract_message(cli: LspClient) -> bytes | None:
     headers = await read_headers(cli.reader)
 
     try:
@@ -92,87 +132,6 @@ async def extract_rpc_message(cli: LspClient) -> bytes | None:
     except asyncio.IncompleteReadError:
         logger.info("Client abruptly disconnected before we received the whole message")
         return None
-
-
-@dataclass(eq=False, init=False, repr=False)
-class GenericMessageInfo:
-    """Shape of an LSP message, in its most generic form.
-
-    This is just the 1st phase of parsing. We need to know whether this is a
-    request/notification or a response. In the former case, we extract the method and
-    parse it with the specific schema.
-    """
-
-    id: int | str | None = None
-    method: str | None = None
-
-
-async def process_rpc_message(cli: LspClient, message: bytes) -> lsp.RESPONSES | None:
-    try:
-        payload = json.loads(message)
-    except json.JSONDecodeError as exc:
-        logger.warning("Client message JSON parse error: %.500r", message, exc_info=True)
-        raise LspError(
-            "Could not parse the request as JSON", code=lsp.ErrorCodes.ParseError
-        ) from exc
-
-    try:
-        info = cattrs.structure(payload, GenericMessageInfo)
-    except Exception as exc:
-        logger.warning("Malformed client input", exc_info=True)
-        raise LspError("Invalid RPC message", code=lsp.ErrorCodes.InvalidRequest) from exc
-
-    if not info.method:
-        # TODO: handle client responses
-        logger.error("We cannot serve client responses yet: %.500r", message)
-        return
-
-    cli.req_id = info.id
-    cli.req_method = info.method
-
-    # This is a request or notification
-    logger.info("<-- #%s '%s': %r", cli.req_id or "?", cli.req_method, message)
-
-    try:
-        req_cls, resp_cls, _params_cls, _reg_opts = lsp.METHOD_TO_TYPES[cli.req_method]
-    except KeyError as exc:
-        logger.warning("Unrecognized LSP request method: %s", cli.req_method)
-        raise LspError(
-            f"Unknown method: '{cli.req_method}'", code=lsp.ErrorCodes.MethodNotFound
-        ) from exc
-
-    try:
-        req = lsp_converter.structure(payload, req_cls)
-    except Exception as exc:
-        logger.warning("Could not parse a request/notification payload", exc_info=True)
-        raise LspError(
-            f"Invalid request for method '{cli.req_method}'",
-            code=lsp.ErrorCodes.InvalidRequest,
-        ) from exc
-
-    if not resp_cls:
-        # We currently don't handle any notifications.
-
-        # TODO: remember to handle the case when `not cli.is_initialized`: we should
-        # log and ignore this notification.
-        return
-
-    # This is a request -> needs response
-    req = cast("lsp.REQUESTS", req)
-
-    if not cli.is_initialized and req.method != lsp.INITIALIZE:
-        logger.warning("Request '%s' sent before initialization", req.method)
-        raise LspError("Server not initialized", code=lsp.ErrorCodes.ServerNotInitialized)
-
-    if req.method not in METHOD_HANDLERS:
-        raise LspError("Cannot handle this method")
-
-    if cli.is_initialized and req.method == lsp.INITIALIZE:
-        raise LspError("Server already initialized")
-
-    result = METHOD_HANDLERS[req.method](cli, req.params)
-
-    return resp_cls(id=req.id, result=result)
 
 
 RE_HEADER = re.compile(rb"([^:]+?): (.+)\r\n")
@@ -203,18 +162,154 @@ async def read_headers(reader: asyncio.StreamReader) -> dict[bytes, bytes]:
     return headers
 
 
-async def write_response(
-    writer: asyncio.StreamWriter,
-    resp: lsp.RESPONSES | lsp.ResponseErrorMessage,
-    method: str | None = None,
+@dataclass(frozen=True, slots=True)
+class RequestMessage:
+    id: str | int | None
+    method: str
+
+
+@dataclass(frozen=True, slots=True)
+class ResponseMessage:
+    id: int  # this id is always ours, so it's an integer
+
+
+@dataclass(frozen=True, slots=True)
+class InvalidRequestishMessage:
+    id: int | str | None
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class InvalidIgnoredMessage:
+    message: str
+
+
+MessageEnvelope: TypeAlias = (
+    RequestMessage | ResponseMessage | InvalidRequestishMessage | InvalidIgnoredMessage
+)
+
+
+def parse_envelope(msg: Any) -> MessageEnvelope:
+    if not isinstance(msg, dict):
+        return InvalidRequestishMessage(id=None, message="Message is not a JSON object")
+
+    if "id" in msg:
+        responsish = "method" not in msg and ("result" in msg or "error" in msg)
+
+        if responsish:
+            # bool is also an int, therefore no `isinstance`.
+            if type(msg["id"]) is int:
+                return ResponseMessage(id=msg["id"])
+            else:
+                return InvalidIgnoredMessage(
+                    f"Invalid message ID: got '{type(msg['id']).__name__}', expected int"
+                )
+        elif not isinstance(msg["id"], (str, int)):
+            return InvalidRequestishMessage(
+                id=None,
+                message=f"Invalid message ID: got '{type(msg['id']).__name__}', expected int or str",
+            )
+        elif not ("method" in msg and isinstance(msg["method"], str)):
+            return InvalidRequestishMessage(
+                id=msg["id"],
+                message="Method is missing or invalid",
+            )
+        else:
+            return RequestMessage(
+                id=msg["id"],
+                method=msg["method"],
+            )
+    elif "method" in msg:
+        if isinstance(msg["method"], str):
+            return RequestMessage(id=None, method=msg["method"])
+        else:
+            return InvalidIgnoredMessage("Method is missing or invalid")
+    else:
+        return InvalidRequestishMessage(id=None, message="Invalid message")
+
+
+async def process_request_or_notification(
+    cli: LspClient, msg_json, req_id: int | str | None, method: str
 ):
-    raw = json.dumps(lsp_converter.unstructure(resp)).encode()
+    """Process 'msg_json' which is assumed to be either request or notification.
 
-    logger.info("--> #%s '%s': %r", resp.id, method or "?", raw)
+    :param req_id, method: what we already got from envelope parsing.
+    """
+    resp = None
 
-    writer.write(b"Content-Length: %d\r\n\r\n" % (len(raw),))
-    writer.write(raw)
-    await writer.drain()
+    try:
+        resp = await _process_req_not(cli, msg_json, req_id, method)
+    except LspError as exc:
+        logger.warning("Got LSP exception while handling '%s'", exc_info=True)
+
+        if req_id is not None:
+            resp = lsp.ResponseErrorMessage(
+                id=req_id,
+                error=lsp.ResponseError(
+                    code=exc.code,
+                    message=str(exc),
+                ),
+            )
+    except Exception:
+        logger.exception("Got unhandled exception while handling '%s'", method)
+
+        if req_id is not None:
+            resp = lsp.ResponseErrorMessage(
+                id=req_id,
+                error=lsp.ResponseError(
+                    code=lsp.ErrorCodes.InternalError,
+                    message="Server-side error. Please fix Dyrel!",
+                ),
+            )
+
+    if resp:
+        await cli.write_message(resp, req_method=method)
+
+
+async def _process_req_not(
+    cli: LspClient,
+    msg_json,
+    req_id: int | str | None,
+    method: str,
+) -> lsp.RESPONSES | None:
+    try:
+        req_cls, resp_cls, _params_cls, _reg_opts = lsp.METHOD_TO_TYPES[method]
+    except KeyError as exc:
+        raise LspError(
+            f"Unrecognized LSP method: '{method}'", code=lsp.ErrorCodes.MethodNotFound
+        ) from exc
+
+    try:
+        req = lsp_converter.structure(msg_json, req_cls)
+    except Exception as exc:
+        raise LspError(
+            f"Request does not conform to the provided method '{method}'",
+            code=lsp.ErrorCodes.InvalidRequest,
+        ) from exc
+
+    if not resp_cls:
+        # We currently don't handle any notifications.
+
+        # TODO: remember to handle the case when `not cli.is_initialized`: we should
+        # log and ignore this notification.
+        return
+
+    # This is a request -> needs response
+    req = cast("lsp.REQUESTS", req)
+
+    if not cli.is_initialized and req.method != lsp.INITIALIZE:
+        logger.warning("Request '%s' sent before initialization", req.method)
+        raise LspError("Server not initialized", code=lsp.ErrorCodes.ServerNotInitialized)
+
+    if req.method not in METHOD_HANDLERS:
+        raise LspError("Cannot handle this method", code=lsp.ErrorCodes.MethodNotFound)
+
+    if cli.is_initialized and req.method == lsp.INITIALIZE:
+        raise LspError("Server already initialized")
+
+    result = METHOD_HANDLERS[req.method](cli, req.params)
+
+    return resp_cls(id=req.id, result=result)
 
 
 # @lsp_server.feature(lsp.TEXT_DOCUMENT_HOVER)

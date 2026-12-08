@@ -24,7 +24,8 @@ def handler(method: str):
 @handler(lsp.INITIALIZE)
 def on_initialize(cli: LspClient, params: lsp.InitializeParams) -> lsp.InitializeResult:
     # TODO: handle the case when the client is already initialized
-    cli.name = params.client_info.name if params.client_info else "<Unnamed>"
+    if params.client_info:
+        cli.name = params.client_info.name
 
     return lsp.InitializeResult(
         server_info=lsp.ServerInfo(name="Dyrel", version="0.1"),
