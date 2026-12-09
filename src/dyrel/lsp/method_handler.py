@@ -29,17 +29,17 @@ def handler_for(method: str):
 
 
 @handler_for(lsp.SHUTDOWN)
-def on_shutdown(cli: LspClient, params: None) -> None:
+def on_shutdown(cli: LspClient, _params: None) -> None:
     logger.info("Client '%s' wants to shut down", cli.name)
 
 
 @handler_for(lsp.EXIT)
-def on_exit(cli: LspClient, params: None):
+def on_exit(cli: LspClient, _params: None):
     cli.should_stop = True
 
 
 @handler_for(lsp.SET_TRACE)
-def on_set_trace(cli: LspClient, params: lsp.SetTraceParams):
+def on_set_trace(_cli: LspClient, _params: lsp.SetTraceParams):
     logger.info("$/setTrace: ignore")
 
 
@@ -66,13 +66,12 @@ def on_initialize(cli: LspClient, params: lsp.InitializeParams) -> lsp.Initializ
         server_info=lsp.ServerInfo(name="Dyrel", version="0.1"),
         capabilities=lsp.ServerCapabilities(
             position_encoding=lsp.PositionEncodingKind.Utf16,
-            # position_encoding="utf-16",
         ),
     )
 
 
 @handler_for(lsp.INITIALIZED)
-def on_initialized(cli: LspClient, params: lsp.InitializedParams):
+def on_initialized(cli: LspClient, _params: lsp.InitializedParams):
     from dyrel.host.source import ROOT_DIR
 
     if DynamicRegistrationSupport.Hover in cli.dynamic_reg:
@@ -104,9 +103,29 @@ def on_initialized(cli: LspClient, params: lsp.InitializedParams):
             assert result is None
             logger.info("Registered for dynamic hover!")
 
+    @cli.schedule()
+    async def publish_dummy_diagnostic():
+        # Test: just send a random diagnostic to some files
+        publish = lsp.PublishDiagnosticsNotification(
+            params=lsp.PublishDiagnosticsParams(
+                uri=(ROOT_DIR / "serhii.py").absolute().as_uri(),
+                diagnostics=[
+                    lsp.Diagnostic(
+                        range=lsp.Range(
+                            start=lsp.Position(line=4, character=7),
+                            end=lsp.Position(line=4, character=22),
+                        ),
+                        message="Dude, I really don't like this shit",
+                        severity=lsp.DiagnosticSeverity.Hint,
+                    ),
+                ],
+            ),
+        )
+        await cli.write_message(publish)
+
 
 @handler_for(lsp.TEXT_DOCUMENT_HOVER)
-def on_hover(cli: LspClient, params: lsp.HoverParams) -> lsp.HoverResult:
+def on_hover(_cli: LspClient, params: lsp.HoverParams) -> lsp.HoverResult:
     return lsp.Hover(
         contents=lsp.MarkupContent(
             kind=lsp.MarkupKind.PlainText,
