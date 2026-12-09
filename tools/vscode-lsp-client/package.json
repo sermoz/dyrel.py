@@ -13,6 +13,18 @@
         "command": "dyrel.restart",
         "title": "Dyrel LSP: Restart"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Dyrel dirs",
+      "properties": {
+        "dyrel.dirs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "resource",
+          "description": "Workspace-relative directories (globs allowed) containing Dyrel relational modules."
+        }
+      }
+    }
   }
 }
