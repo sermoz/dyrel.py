@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.11"
 dependencies = [
     "typing-extensions",
+    "lsprotocol"
 ]
 
 [project.scripts]
@@ -22,7 +23,6 @@ build-backend = "hatchling.build"
 dev = [
     "ipython",
     "pdbpp>=0.12.1",
-    "pygls",
     "pytest",
     "ruff",
     "ty",
