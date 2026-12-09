@@ -114,4 +114,4 @@ class LspClient:
 @dataclass(eq=False, repr=False, slots=True)
 class ServerRequest:
     future: asyncio.Future
-    resp_cls: type
+    resp_cls: type[lsp.RESPONSES]

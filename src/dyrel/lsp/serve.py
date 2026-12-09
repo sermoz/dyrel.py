@@ -324,7 +324,7 @@ def process_response(cli: LspClient, msg_json, resp_id: int):
     req = cli.server_requests[resp_id]
 
     try:
-        resp = cast("lsp.RESPONSES", lsp_converter.structure(msg_json, req.resp_cls))
+        resp = lsp_converter.structure(msg_json, req.resp_cls)
     except Exception as exc:
         logger.exception(
             "Failed to structure the server response with schema '%s'",
