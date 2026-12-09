@@ -16,8 +16,6 @@ from .exc import CloseClientConnection, LspError
 from .method_handler import METHOD_HANDLERS
 
 lsp_converter = lsprotocol.converters.get_converter()
-
-
 logger = logging.getLogger("dyrel.lsp")
 
 
@@ -80,7 +78,6 @@ async def _serve_client(cli: LspClient):
                 logger.warning(
                     "Invalid RPC message (no response to send back): %s", message
                 )
-                continue
 
             case InvalidReplyableMessage(id, message):
                 logger.warning("Invalid RPC message: %s", message)
@@ -93,12 +90,10 @@ async def _serve_client(cli: LspClient):
                         ),
                     )
                 )
-                continue
 
             case ResponseMessage(id):
                 logger.info("<-- %s #%s", "RES" if "result" in msg_json else "ERR", id)
-                logger.error("Got a response from the client, we don't handle them yet")
-                continue
+                process_response(cli, msg_json, id)
 
             case RequestMessage(id, method):
                 if id is not None:
@@ -106,7 +101,9 @@ async def _serve_client(cli: LspClient):
                 else:
                     logger.info("<-- NOT '%s'", method)
 
-                await process_request(cli, msg_json, id, method)
+                resp = process_request(cli, msg_json, id, method)
+                if resp:
+                    await cli.write_message(resp, req_method=method)
 
             case _:
                 assert_never(envelope)
@@ -235,20 +232,28 @@ def parse_envelope(msg: Any) -> MessageEnvelope:
         return InvalidReplyableMessage(id=None, message="Invalid message")
 
 
-async def process_request(
+def process_request(
     cli: LspClient, msg_json, req_id: int | str | None, method: str
-):
+) -> lsp.RESPONSES | lsp.ResponseErrorMessage | None:
     """Process 'msg_json' which is assumed to be either request or notification.
 
     :param req_id, method: what we already got from envelope parsing.
+    :return: Response only when this is request rather than notification.
     """
-    resp = None
-
     try:
-        resp = await _process_request(cli, msg_json, method)
+        return _process_request(cli, msg_json, method)
     except LspError as exc:
-        if method_is_request(method):
-            resp = lsp.ResponseErrorMessage(
+        is_request = method_is_request(method)
+
+        logger.log(
+            logging.INFO if is_request else logging.WARNING,
+            "LSP error while processing '%s'",
+            method,
+            exc_info=not is_request,
+        )
+
+        if is_request:
+            return lsp.ResponseErrorMessage(
                 id=req_id,
                 error=lsp.ResponseError(
                     code=exc.code,
@@ -256,19 +261,16 @@ async def process_request(
                 ),
             )
     except Exception:
-        logger.exception("Got unhandled exception while processing '%s'", method)
+        logger.exception("Exception while processing '%s'", method)
 
         if method_is_request(method):
-            resp = lsp.ResponseErrorMessage(
+            return lsp.ResponseErrorMessage(
                 id=req_id,
                 error=lsp.ResponseError(
                     code=lsp.ErrorCodes.InternalError,
                     message="Server-side error. Please fix Dyrel!",
                 ),
             )
-
-    if resp:
-        await cli.write_message(resp, req_method=method)
 
 
 def method_is_request(method: str) -> bool:
@@ -283,7 +285,7 @@ def method_is_request(method: str) -> bool:
     return resp_cls is not None
 
 
-async def _process_request(cli: LspClient, msg_json, method: str) -> lsp.RESPONSES | None:
+def _process_request(cli: LspClient, msg_json, method: str) -> lsp.RESPONSES | None:
     try:
         req_cls, resp_cls, _params_cls, _reg_opts = lsp.METHOD_TO_TYPES[method]
     except KeyError as exc:
@@ -314,11 +316,20 @@ async def _process_request(cli: LspClient, msg_json, method: str) -> lsp.RESPONS
         return None
 
 
-# @lsp_server.feature(lsp.TEXT_DOCUMENT_HOVER)
-# def hover(ls: LanguageServer, params: lsp.HoverParams) -> lsp.Hover:
-#     return lsp.Hover(
-#         contents=lsp.MarkupContent(
-#             kind=lsp.MarkupKind.PlainText,
-#             value=f"Dyrel: {list(ls.workspace.text_documents)}",
-#         )
-#     )
+def process_response(cli: LspClient, msg_json, resp_id: int):
+    if resp_id not in cli.server_requests:
+        logger.info("Unexpected client response #%d", resp_id)
+        return
+
+    req = cli.server_requests[resp_id]
+
+    try:
+        resp = cast("lsp.RESPONSES", lsp_converter.structure(msg_json, req.resp_cls))
+    except Exception as exc:
+        logger.exception(
+            "Failed to structure the server response with schema '%s'",
+            req.resp_cls.__name__,
+        )
+        req.future.set_exception(exc)
+    else:
+        req.future.set_result(resp.result)

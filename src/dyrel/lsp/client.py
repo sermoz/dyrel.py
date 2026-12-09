@@ -1,15 +1,28 @@
 from __future__ import annotations
 
 import asyncio
+import enum
+import inspect
 import json
 import logging
+import types
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 
 import lsprotocol.converters
+
+if TYPE_CHECKING:
+    import lsprotocol.types as lsp
 
 lsp_converter = lsprotocol.converters.get_converter()
 
 logger = logging.getLogger("dyrel.lsp")
+
+
+class DynamicRegistrationSupport(enum.Flag):
+    Nothing = 0
+
+    Hover = enum.auto()
 
 
 @dataclass(eq=False, repr=False, init=True, slots=True)
@@ -17,13 +30,21 @@ class LspClient:
     reader: asyncio.StreamReader
     writer: asyncio.StreamWriter
 
+    name: str = "(unknown client)"
     is_initialized: bool = False
-    should_stop: bool = False
-    name: str = "<uninitialized>"
-    next_req_id: int = 1
-    pending_requests: dict = field(default_factory=dict)
+    dynamic_reg: DynamicRegistrationSupport = DynamicRegistrationSupport.Nothing
 
-    async def write_message(self, msg, req_method=None):
+    should_stop: bool = False
+    tasks: set[asyncio.Task] = field(default_factory=set)
+    next_req_id: int = 1
+    server_requests: dict[int, ServerRequest] = field(default_factory=dict)
+
+    def _allocate_request_id(self) -> int:
+        req_id = self.next_req_id
+        self.next_req_id += 1
+        return req_id
+
+    async def write_message(self, msg, req_method=None) -> None:
         msg_json = lsp_converter.unstructure(msg)
         msg_bytes = json.dumps(msg_json).encode()
 
@@ -44,3 +65,53 @@ class LspClient:
         self.writer.write(b"Content-Length: %d\r\n\r\n" % (len(msg_bytes),))
         self.writer.write(msg_bytes)
         await self.writer.drain()
+
+    def schedule(self, **params):
+        def wrapper(func: types.FunctionType):
+            assert inspect.iscoroutinefunction(func)
+
+            task = asyncio.create_task(func(**params), name=func.__name__)
+            self.tasks.add(task)
+            task.add_done_callback(self._on_done)
+
+        return wrapper
+
+    def _on_done(self, task: asyncio.Task):
+        self.tasks.remove(task)
+
+        if task.cancelled():
+            return
+
+        if task.exception() is not None:
+            logger.error(
+                "Unhandled exception in async handler '%s'",
+                task.get_name(),
+                exc_info=task.exception(),
+            )
+
+    async def send_request(
+        self, req_cls: type[lsp.REQUESTS], resp_cls: type[lsp.RESPONSES], params: Any
+    ) -> Any:
+        req_id = self._allocate_request_id()
+
+        # The future is resolved with the "result" key of the response. In case the
+        # response has "error", we raise an exception with the error message and code.
+        future = asyncio.get_running_loop().create_future()
+        self.server_requests[req_id] = ServerRequest(future, resp_cls)
+
+        req = req_cls(id=req_id, params=params)
+        await self.write_message(req)
+
+        try:
+            return await asyncio.wait_for(future, timeout=10)
+        except TimeoutError:
+            logger.warning("Request '%s' timed out, cancelled", req.method)
+            raise
+        finally:
+            self.server_requests.pop(req_id)
+
+
+@dataclass(eq=False, repr=False, slots=True)
+class ServerRequest:
+    future: asyncio.Future
+    resp_cls: type
