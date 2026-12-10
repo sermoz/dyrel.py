@@ -45,7 +45,7 @@ async def reload_source_files(debouncer: BatchDebouncer):
         update.apply_delta_facts(rel_deltas)
         update.process_stale_queries()
 
-        schedule_for_all_lsp_clients()(op.publish_diagnostics)
+        schedule_for_all_lsp_clients(op.publish_diagnostics, files=dirty_files)
 
         logger.info("Done reloading")
 

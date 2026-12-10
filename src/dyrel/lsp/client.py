@@ -5,11 +5,13 @@ import enum
 import inspect
 import json
 import logging
-import types
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import lsprotocol.converters
+
+from dyrel import util
 
 if TYPE_CHECKING:
     import lsprotocol.types as lsp
@@ -66,15 +68,22 @@ class LspClient:
         self.writer.write(msg_bytes)
         await self.writer.drain()
 
-    def schedule(self, *args, **kwargs):
-        def wrapper(func: types.FunctionType):
+    def schedule(
+        self, func: Callable | None = None, /, task_name: str | None = None, **params
+    ):
+        def do_schedule(func):
             assert inspect.iscoroutinefunction(func)
 
-            task = asyncio.create_task(func(*args, **kwargs), name=func.__name__)
+            task = asyncio.create_task(
+                func(self, **params), name=task_name or util.guess_callable_name(func)
+            )
             self.tasks.add(task)
             task.add_done_callback(self._on_done)
 
-        return wrapper
+        if func is None:
+            return do_schedule
+
+        do_schedule(func)
 
     def _on_done(self, task: asyncio.Task):
         self.tasks.remove(task)
@@ -117,11 +126,16 @@ class ServerRequest:
     resp_cls: type[lsp.RESPONSES]
 
 
-def schedule_for_all_lsp_clients(**kwargs):
-    def wrapper(func: types.FunctionType):
+def schedule_for_all_lsp_clients(
+    func: Callable | None = None, /, task_name: str | None = None, **params
+):
+    def do_schedule(func):
         from dyrel.lsp.serve import LSP_CLIENTS
 
         for cli in LSP_CLIENTS:
-            cli.schedule(cli, **kwargs)(func)
+            cli.schedule(func, task_name=task_name, **params)
 
-    return wrapper
+    if func is None:
+        return do_schedule
+
+    do_schedule(func)

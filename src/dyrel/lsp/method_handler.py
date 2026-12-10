@@ -78,7 +78,7 @@ def on_initialized(cli: LspClient, _params: lsp.InitializedParams):
     if DynamicRegistrationSupport.Hover in cli.dynamic_reg:
 
         @cli.schedule()
-        async def register_hover_capability():
+        async def register_hover_capability(_cli):
             logger.info("Registering for dynamic hover..")
             result: None = await cli.send_request(
                 req_cls=lsp.RegistrationRequest,
@@ -104,8 +104,7 @@ def on_initialized(cli: LspClient, _params: lsp.InitializedParams):
             assert result is None
             logger.info("Registered for dynamic hover!")
 
-    # TODO: improve this?
-    cli.schedule(cli)(op.publish_diagnostics)
+    cli.schedule(op.publish_diagnostics)
 
 
 @handler_for(lsp.TEXT_DOCUMENT_HOVER)

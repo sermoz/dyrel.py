@@ -1,3 +1,5 @@
+import functools
+import inspect
 from collections.abc import Callable, Iterable
 
 from .batch_debouncer import BatchDebouncer
@@ -14,35 +16,13 @@ def group_by(items: Iterable, key: Callable) -> dict:
     return result
 
 
-# class SetMembership:
-#     def __init__(self, true_set: set):
-#         self.true_set = true_set
+def guess_callable_name(f: Callable) -> str:
+    while True:
+        f = inspect.unwrap(f)
 
-#     def __get__(self, instance, owner=None):
-#         if instance is None:
-#             return self
+        if isinstance(f, functools.partial):
+            f = f.func
+        else:
+            break
 
-#         return instance in self.true_set
-
-#     def __set__(self, instance, value: bool):
-#         if value:
-#             self.true_set.add(instance)
-#         else:
-#             self.true_set.discard(instance)
-
-
-# class ExternalAttr:
-#     def __init__(self, table: dict):
-#         self.table = table
-
-#     def __get__(self, instance, owner=None):
-#         if instance is None:
-#             return self
-
-#         return instance in self.true_set
-
-#     def __set__(self, instance, value: bool):
-#         if value:
-#             self.true_set.add(instance)
-#         else:
-#             self.true_set.discard(instance)
+    return getattr(f, "__qualname__", type(f).__name__)

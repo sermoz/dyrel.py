@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import lsprotocol.types as lsp
@@ -13,11 +15,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger("dyrel.lsp")
 
 
-async def publish_diagnostics(cli: LspClient):
+async def publish_diagnostics(cli: LspClient, files: Iterable[Path] | None = None):
     from dyrel.host.source import ROOT_DIR
 
-    for file in FILE_BY_PATH.values():
-        # TODO: don't send empty lists for untouched files
+    for file in (
+        FILE_BY_PATH.values() if files is None else (FILE_BY_PATH[file] for file in files)
+    ):
         notification = lsp.PublishDiagnosticsNotification(
             params=lsp.PublishDiagnosticsParams(
                 uri=(ROOT_DIR / file.path).absolute().as_uri(),
