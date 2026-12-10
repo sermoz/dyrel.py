@@ -25,10 +25,14 @@ async def watch_source_files(debouncer: BatchDebouncer):
         inotify.add_watch(source.ROOT_DIR, Mask.MODIFY)
 
         async for event in inotify.events():
-            debouncer.add(source.ROOT_DIR / event.name)
+            debouncer.add(Path(event.name))
 
 
 async def reload_source_files(debouncer: BatchDebouncer):
+    # TODO: we should check whether LSP server is running
+    import dyrel.lsp.operation as op
+    from dyrel.lsp.client import schedule_for_all_lsp_clients
+
     while True:
         dirty_files: set[Path] = await debouncer.get_batch()
 
@@ -40,6 +44,8 @@ async def reload_source_files(debouncer: BatchDebouncer):
 
         update.apply_delta_facts(rel_deltas)
         update.process_stale_queries()
+
+        schedule_for_all_lsp_clients()(op.publish_diagnostics)
 
         logger.info("Done reloading")
 

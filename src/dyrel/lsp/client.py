@@ -66,11 +66,11 @@ class LspClient:
         self.writer.write(msg_bytes)
         await self.writer.drain()
 
-    def schedule(self, **params):
+    def schedule(self, *args, **kwargs):
         def wrapper(func: types.FunctionType):
             assert inspect.iscoroutinefunction(func)
 
-            task = asyncio.create_task(func(**params), name=func.__name__)
+            task = asyncio.create_task(func(*args, **kwargs), name=func.__name__)
             self.tasks.add(task)
             task.add_done_callback(self._on_done)
 
@@ -115,3 +115,13 @@ class LspClient:
 class ServerRequest:
     future: asyncio.Future
     resp_cls: type[lsp.RESPONSES]
+
+
+def schedule_for_all_lsp_clients(**kwargs):
+    def wrapper(func: types.FunctionType):
+        from dyrel.lsp.serve import LSP_CLIENTS
+
+        for cli in LSP_CLIENTS:
+            cli.schedule(cli, **kwargs)(func)
+
+    return wrapper

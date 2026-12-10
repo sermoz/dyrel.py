@@ -21,6 +21,8 @@ logger = logging.getLogger("dyrel.lsp")
 
 MAX_RPC_MESSAGE_LENGTH: int = 100 << 10
 
+LSP_CLIENTS: set[LspClient] = set()
+
 
 async def run_lsp_server():
     tcp_server = await asyncio.start_server(serve_client, "127.0.0.1", 17017)
@@ -32,6 +34,7 @@ async def serve_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
     logger.info("New LSP client connected!")
 
     cli = LspClient(reader, writer)
+    LSP_CLIENTS.add(cli)
 
     try:
         await _serve_client(cli)
@@ -43,6 +46,8 @@ async def serve_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
         )
     finally:
         logger.info("Disconnecting from '%s'", cli.name)
+
+        LSP_CLIENTS.remove(cli)
 
         writer.close()
         await writer.wait_closed()

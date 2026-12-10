@@ -11,7 +11,13 @@ from typing import TYPE_CHECKING, ClassVar, TypeAlias, cast
 from dyrel import update
 from dyrel.exc import DyrelError
 from dyrel.host import source
-from dyrel.host.source import FILE_BY_PATH, QUERIES_BY_FILE, SourceFile, SourceFileState
+from dyrel.host.source import (
+    FILE_BY_PATH,
+    QUERIES_BY_FILE,
+    CompilationFailure,
+    SourceFile,
+    SourceFileState,
+)
 from dyrel.relation import Query, Record, RelApp, Slice
 
 if TYPE_CHECKING:
@@ -62,7 +68,7 @@ def reload_root_dir():
     rel_deltas: RelationFactSupport = defaultdict(Counter)
 
     for path in source.ROOT_DIR.glob("*.py"):
-        reload_file(rel_deltas, path)
+        reload_file(rel_deltas, path.relative_to(source.ROOT_DIR))
 
     update.apply_delta_facts(rel_deltas)
     update.process_stale_queries()
@@ -74,7 +80,7 @@ def reload_file(rel_deltas: RelationFactSupport, path: Path):
     Global data structures are updated eagerly. Changes in facts are netted in
     'rel_deltas' and applied at the end of the reload transaction.
     """
-    file_contents = path.read_bytes()
+    file_contents = (source.ROOT_DIR / path).read_bytes()
     digest = hashlib.blake2b(file_contents, digest_size=32).digest()
 
     source_file = FILE_BY_PATH.get(path)
@@ -90,10 +96,12 @@ def reload_file(rel_deltas: RelationFactSupport, path: Path):
             path=path,
             digest=digest,
             state=result.state,
+            compilation_failure=result.compilation_failure,
             facts=None,
         )
     else:
         source_file.state = result.state
+        source_file.compilation_failure = result.compilation_failure
         source_file.digest = digest
 
     # Be sure not to remove the old facts if the file is broken.
@@ -154,6 +162,7 @@ def reconcile_queries(source_file: SourceFile, query_defs: list[QueryDef]):
 @dataclass(eq=False, frozen=True, slots=True)
 class LoadSuccess:
     state: ClassVar = SourceFileState.OK
+    compilation_failure: ClassVar = None
 
     facts: RelationFactSupport
     query_defs: list[QueryDef]
@@ -164,6 +173,7 @@ class LoadFailure:
     facts: ClassVar = None  # On load failure, 'facts' of a file don't exist
 
     state: SourceFileState
+    compilation_failure: CompilationFailure | None = None
 
 
 LoadResult: TypeAlias = LoadSuccess | LoadFailure
@@ -176,6 +186,10 @@ cur_file_facts: RelationFactSupport | None = None
 def load_file(path: Path, file_contents: bytes) -> LoadResult:
     try:
         code_obj = compile(file_contents, filename=f"dyrel:{path}", mode="exec")
+    except SyntaxError as exc:
+        return LoadFailure(
+            SourceFileState.FAILED_TO_COMPILE, CompilationFailure.from_syntax_error(exc)
+        )
     except Exception:
         traceback.print_exc()
         return LoadFailure(SourceFileState.FAILED_TO_COMPILE)

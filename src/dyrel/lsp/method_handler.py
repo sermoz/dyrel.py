@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import lsprotocol.types as lsp
 
+import dyrel.lsp.operation as op
 from dyrel.lsp.client import DynamicRegistrationSupport
 from dyrel.lsp.exc import LspError
 
@@ -103,25 +104,8 @@ def on_initialized(cli: LspClient, _params: lsp.InitializedParams):
             assert result is None
             logger.info("Registered for dynamic hover!")
 
-    @cli.schedule()
-    async def publish_dummy_diagnostic():
-        # Test: just send a random diagnostic to some files
-        publish = lsp.PublishDiagnosticsNotification(
-            params=lsp.PublishDiagnosticsParams(
-                uri=(ROOT_DIR / "serhii.py").absolute().as_uri(),
-                diagnostics=[
-                    lsp.Diagnostic(
-                        range=lsp.Range(
-                            start=lsp.Position(line=4, character=7),
-                            end=lsp.Position(line=4, character=22),
-                        ),
-                        message="Dude, I really don't like this shit",
-                        severity=lsp.DiagnosticSeverity.Hint,
-                    ),
-                ],
-            ),
-        )
-        await cli.write_message(publish)
+    # TODO: improve this?
+    cli.schedule(cli)(op.publish_diagnostics)
 
 
 @handler_for(lsp.TEXT_DOCUMENT_HOVER)
