@@ -55,6 +55,8 @@ async def serve_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
 
 async def _serve_client(cli: LspClient):
     while not cli.should_stop:
+        await cli.drain()
+
         msg_bytes = await extract_message(cli)
 
         if msg_bytes is None:
@@ -64,7 +66,7 @@ async def _serve_client(cli: LspClient):
             msg_json = json.loads(msg_bytes)
         except json.JSONDecodeError:
             logger.warning("Client message JSON parse error", exc_info=True)
-            await cli.write_message(
+            cli.write_message(
                 lsp.ResponseErrorMessage(
                     error=lsp.ResponseError(
                         code=lsp.ErrorCodes.ParseError,
@@ -86,7 +88,7 @@ async def _serve_client(cli: LspClient):
 
             case InvalidReplyableMessage(id, message):
                 logger.warning("Invalid RPC message: %s", message)
-                await cli.write_message(
+                cli.write_message(
                     lsp.ResponseErrorMessage(
                         id=id,
                         error=lsp.ResponseError(
@@ -108,7 +110,7 @@ async def _serve_client(cli: LspClient):
 
                 resp = process_request(cli, msg_json, id, method)
                 if resp:
-                    await cli.write_message(resp, req_method=method)
+                    cli.write_message(resp, req_method=method)
 
             case _:
                 assert_never(envelope)

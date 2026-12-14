@@ -46,7 +46,10 @@ class LspClient:
         self.next_req_id += 1
         return req_id
 
-    async def write_message(self, msg, req_method=None) -> None:
+    def drain(self):
+        return self.writer.drain()
+
+    def write_message(self, msg, req_method=None) -> None:
         msg_json = lsp_converter.unstructure(msg)
         msg_bytes = json.dumps(msg_json).encode()
 
@@ -66,7 +69,6 @@ class LspClient:
 
         self.writer.write(b"Content-Length: %d\r\n\r\n" % (len(msg_bytes),))
         self.writer.write(msg_bytes)
-        await self.writer.drain()
 
     def schedule(
         self, func: Callable | None = None, /, task_name: str | None = None, **params
@@ -109,7 +111,7 @@ class LspClient:
         self.server_requests[req_id] = ServerRequest(future, resp_cls)
 
         req = req_cls(id=req_id, params=params)
-        await self.write_message(req)
+        self.write_message(req)
 
         try:
             return await asyncio.wait_for(future, timeout=10)

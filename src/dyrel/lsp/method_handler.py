@@ -104,7 +104,7 @@ def on_initialized(cli: LspClient, _params: lsp.InitializedParams):
             assert result is None
             logger.info("Registered for dynamic hover!")
 
-    cli.schedule(op.publish_diagnostics)
+    op.publish_diagnostics(cli)
 
 
 @handler_for(lsp.TEXT_DOCUMENT_HOVER)

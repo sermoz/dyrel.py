@@ -7,5 +7,5 @@ r += r.person("tanya").parent_of("ira")
 
 
 def bad_func():
-    if condition: # type: ignor
-    no_body # type: ignore
+    if condition]: # type: ignor
+        no_body # type: ignore

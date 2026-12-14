@@ -31,7 +31,7 @@ async def watch_source_files(debouncer: BatchDebouncer):
 async def reload_source_files(debouncer: BatchDebouncer):
     # TODO: we should check whether LSP server is running
     import dyrel.lsp.operation as op
-    from dyrel.lsp.client import schedule_for_all_lsp_clients
+    from dyrel.lsp.serve import LSP_CLIENTS
 
     while True:
         dirty_files: set[Path] = await debouncer.get_batch()
@@ -45,7 +45,8 @@ async def reload_source_files(debouncer: BatchDebouncer):
         update.apply_delta_facts(rel_deltas)
         update.process_stale_queries()
 
-        schedule_for_all_lsp_clients(op.publish_diagnostics, files=dirty_files)
+        for cli in LSP_CLIENTS:
+            op.publish_diagnostics(cli, files=dirty_files)
 
         logger.info("Done reloading")
 
