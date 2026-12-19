@@ -5,11 +5,13 @@ import enum
 import inspect
 import json
 import logging
-import types
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import lsprotocol.converters
+
+from dyrel import util
 
 if TYPE_CHECKING:
     import lsprotocol.types as lsp
@@ -44,7 +46,10 @@ class LspClient:
         self.next_req_id += 1
         return req_id
 
-    async def write_message(self, msg, req_method=None) -> None:
+    def drain(self):
+        return self.writer.drain()
+
+    def write_message(self, msg, req_method=None) -> None:
         msg_json = lsp_converter.unstructure(msg)
         msg_bytes = json.dumps(msg_json).encode()
 
@@ -64,17 +69,23 @@ class LspClient:
 
         self.writer.write(b"Content-Length: %d\r\n\r\n" % (len(msg_bytes),))
         self.writer.write(msg_bytes)
-        await self.writer.drain()
 
-    def schedule(self, **params):
-        def wrapper(func: types.FunctionType):
+    def schedule(
+        self, func: Callable | None = None, /, task_name: str | None = None, **params
+    ):
+        def do_schedule(func):
             assert inspect.iscoroutinefunction(func)
 
-            task = asyncio.create_task(func(**params), name=func.__name__)
+            task = asyncio.create_task(
+                func(self, **params), name=task_name or util.guess_callable_name(func)
+            )
             self.tasks.add(task)
             task.add_done_callback(self._on_done)
 
-        return wrapper
+        if func is None:
+            return do_schedule
+
+        do_schedule(func)
 
     def _on_done(self, task: asyncio.Task):
         self.tasks.remove(task)
@@ -100,7 +111,7 @@ class LspClient:
         self.server_requests[req_id] = ServerRequest(future, resp_cls)
 
         req = req_cls(id=req_id, params=params)
-        await self.write_message(req)
+        self.write_message(req)
 
         try:
             return await asyncio.wait_for(future, timeout=10)
@@ -115,3 +126,18 @@ class LspClient:
 class ServerRequest:
     future: asyncio.Future
     resp_cls: type[lsp.RESPONSES]
+
+
+def schedule_for_all_lsp_clients(
+    func: Callable | None = None, /, task_name: str | None = None, **params
+):
+    def do_schedule(func):
+        from dyrel.lsp.serve import LSP_CLIENTS
+
+        for cli in LSP_CLIENTS:
+            cli.schedule(func, task_name=task_name, **params)
+
+    if func is None:
+        return do_schedule
+
+    do_schedule(func)

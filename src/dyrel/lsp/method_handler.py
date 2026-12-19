@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import lsprotocol.types as lsp
 
+import dyrel.lsp.operation as op
 from dyrel.lsp.client import DynamicRegistrationSupport
 from dyrel.lsp.exc import LspError
 
@@ -29,17 +30,17 @@ def handler_for(method: str):
 
 
 @handler_for(lsp.SHUTDOWN)
-def on_shutdown(cli: LspClient, params: None) -> None:
+def on_shutdown(cli: LspClient, _params: None) -> None:
     logger.info("Client '%s' wants to shut down", cli.name)
 
 
 @handler_for(lsp.EXIT)
-def on_exit(cli: LspClient, params: None):
+def on_exit(cli: LspClient, _params: None):
     cli.should_stop = True
 
 
 @handler_for(lsp.SET_TRACE)
-def on_set_trace(cli: LspClient, params: lsp.SetTraceParams):
+def on_set_trace(_cli: LspClient, _params: lsp.SetTraceParams):
     logger.info("$/setTrace: ignore")
 
 
@@ -66,19 +67,18 @@ def on_initialize(cli: LspClient, params: lsp.InitializeParams) -> lsp.Initializ
         server_info=lsp.ServerInfo(name="Dyrel", version="0.1"),
         capabilities=lsp.ServerCapabilities(
             position_encoding=lsp.PositionEncodingKind.Utf16,
-            # position_encoding="utf-16",
         ),
     )
 
 
 @handler_for(lsp.INITIALIZED)
-def on_initialized(cli: LspClient, params: lsp.InitializedParams):
+def on_initialized(cli: LspClient, _params: lsp.InitializedParams):
     from dyrel.host.source import ROOT_DIR
 
     if DynamicRegistrationSupport.Hover in cli.dynamic_reg:
 
         @cli.schedule()
-        async def register_hover_capability():
+        async def register_hover_capability(_cli):
             logger.info("Registering for dynamic hover..")
             result: None = await cli.send_request(
                 req_cls=lsp.RegistrationRequest,
@@ -104,9 +104,11 @@ def on_initialized(cli: LspClient, params: lsp.InitializedParams):
             assert result is None
             logger.info("Registered for dynamic hover!")
 
+    op.publish_diagnostics(cli)
+
 
 @handler_for(lsp.TEXT_DOCUMENT_HOVER)
-def on_hover(cli: LspClient, params: lsp.HoverParams) -> lsp.HoverResult:
+def on_hover(_cli: LspClient, params: lsp.HoverParams) -> lsp.HoverResult:
     return lsp.Hover(
         contents=lsp.MarkupContent(
             kind=lsp.MarkupKind.PlainText,

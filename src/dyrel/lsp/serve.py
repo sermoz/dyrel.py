@@ -21,6 +21,8 @@ logger = logging.getLogger("dyrel.lsp")
 
 MAX_RPC_MESSAGE_LENGTH: int = 100 << 10
 
+LSP_CLIENTS: set[LspClient] = set()
+
 
 async def run_lsp_server():
     tcp_server = await asyncio.start_server(serve_client, "127.0.0.1", 17017)
@@ -32,6 +34,7 @@ async def serve_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
     logger.info("New LSP client connected!")
 
     cli = LspClient(reader, writer)
+    LSP_CLIENTS.add(cli)
 
     try:
         await _serve_client(cli)
@@ -44,12 +47,16 @@ async def serve_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
     finally:
         logger.info("Disconnecting from '%s'", cli.name)
 
+        LSP_CLIENTS.remove(cli)
+
         writer.close()
         await writer.wait_closed()
 
 
 async def _serve_client(cli: LspClient):
     while not cli.should_stop:
+        await cli.drain()
+
         msg_bytes = await extract_message(cli)
 
         if msg_bytes is None:
@@ -59,7 +66,7 @@ async def _serve_client(cli: LspClient):
             msg_json = json.loads(msg_bytes)
         except json.JSONDecodeError:
             logger.warning("Client message JSON parse error", exc_info=True)
-            await cli.write_message(
+            cli.write_message(
                 lsp.ResponseErrorMessage(
                     error=lsp.ResponseError(
                         code=lsp.ErrorCodes.ParseError,
@@ -81,7 +88,7 @@ async def _serve_client(cli: LspClient):
 
             case InvalidReplyableMessage(id, message):
                 logger.warning("Invalid RPC message: %s", message)
-                await cli.write_message(
+                cli.write_message(
                     lsp.ResponseErrorMessage(
                         id=id,
                         error=lsp.ResponseError(
@@ -103,7 +110,7 @@ async def _serve_client(cli: LspClient):
 
                 resp = process_request(cli, msg_json, id, method)
                 if resp:
-                    await cli.write_message(resp, req_method=method)
+                    cli.write_message(resp, req_method=method)
 
             case _:
                 assert_never(envelope)
@@ -163,24 +170,24 @@ async def read_headers(reader: asyncio.StreamReader) -> dict[bytes, bytes]:
     return headers
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(eq=False, slots=True)
 class RequestMessage:
     id: str | int | None
     method: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(eq=False, slots=True)
 class ResponseMessage:
     id: int  # this id is always ours, so it's an integer
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(eq=False, slots=True)
 class InvalidReplyableMessage:
     id: int | str | None
     message: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(eq=False, slots=True)
 class InvalidNonreplyableMessage:
     message: str
 

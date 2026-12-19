@@ -1,18 +1,23 @@
 from __future__ import annotations
 
 import hashlib
-import traceback
+import io
+import linecache
+import logging
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, TypeAlias, cast
+from typing import TYPE_CHECKING, TypeAlias, cast
 
+import dyrel.host.source as src
 from dyrel import update
 from dyrel.exc import DyrelError
 from dyrel.host import source
-from dyrel.host.source import FILE_BY_PATH, QUERIES_BY_FILE, SourceFile, SourceFileState
 from dyrel.relation import Query, Record, RelApp, Slice
+
+logger = logging.getLogger("dyrel")
+
 
 if TYPE_CHECKING:
     from dyrel.dsl import RelAppLink, Val
@@ -62,38 +67,41 @@ def reload_root_dir():
     rel_deltas: RelationFactSupport = defaultdict(Counter)
 
     for path in source.ROOT_DIR.glob("*.py"):
-        reload_file(rel_deltas, path)
+        reload_file(rel_deltas, path.relative_to(source.ROOT_DIR))
 
     update.apply_delta_facts(rel_deltas)
     update.process_stale_queries()
 
 
 def reload_file(rel_deltas: RelationFactSupport, path: Path):
-    """Reload the file given by 'path' and contribute to 'change'.
+    """Reload the file given by 'path' and contribute to 'rel_deltas'.
 
     Global data structures are updated eagerly. Changes in facts are netted in
     'rel_deltas' and applied at the end of the reload transaction.
     """
-    file_contents = path.read_bytes()
-    digest = hashlib.blake2b(file_contents, digest_size=32).digest()
+    from .source import ROOT_DIR
 
-    source_file = FILE_BY_PATH.get(path)
+    raw_file_contents = (ROOT_DIR / path).read_bytes()
+    digest = hashlib.blake2b(raw_file_contents, digest_size=32).digest()
+
+    source_file = src.FILE_BY_PATH.get(path)
 
     # Did the file change?
     if source_file is not None and source_file.digest == digest:
         return
 
+    file_contents = raw_file_contents.decode()
     result = load_file(path, file_contents)
 
     if source_file is None:
-        source_file = FILE_BY_PATH[path] = SourceFile(
+        source_file = src.FILE_BY_PATH[path] = src.File(
             path=path,
             digest=digest,
-            state=result.state,
+            load_failure=None if isinstance(result, LoadSuccess) else result,
             facts=None,
         )
     else:
-        source_file.state = result.state
+        source_file.load_failure = None if isinstance(result, LoadSuccess) else result
         source_file.digest = digest
 
     # Be sure not to remove the old facts if the file is broken.
@@ -114,12 +122,12 @@ def reload_file(rel_deltas: RelationFactSupport, path: Path):
     reconcile_queries(source_file, result.query_defs)
 
 
-def reconcile_queries(source_file: SourceFile, query_defs: list[QueryDef]):
-    if not (source_file in QUERIES_BY_FILE or query_defs):
+def reconcile_queries(source_file: src.File, query_defs: list[QueryDef]):
+    if not (source_file in src.QUERIES_BY_FILE or query_defs):
         # Had no queries, still has no queries => nothing to do
         return
 
-    query_by_key = QUERIES_BY_FILE.setdefault(source_file, {})
+    query_by_key = src.QUERIES_BY_FILE.setdefault(source_file, {})
     unseen_queries = set(query_by_key.values())
 
     for qdef in query_defs:
@@ -148,37 +156,37 @@ def reconcile_queries(source_file: SourceFile, query_defs: list[QueryDef]):
         del query_by_key[query.key]
 
     if not query_by_key:
-        del QUERIES_BY_FILE[source_file]
+        del src.QUERIES_BY_FILE[source_file]
 
 
-@dataclass(eq=False, frozen=True, slots=True)
+@dataclass(eq=False, slots=True)
 class LoadSuccess:
-    state: ClassVar = SourceFileState.OK
-
     facts: RelationFactSupport
     query_defs: list[QueryDef]
 
 
-@dataclass(eq=False, frozen=True, slots=True)
-class LoadFailure:
-    facts: ClassVar = None  # On load failure, 'facts' of a file don't exist
-
-    state: SourceFileState
-
-
-LoadResult: TypeAlias = LoadSuccess | LoadFailure
+LoadResult: TypeAlias = LoadSuccess | src.LoadFailure
 
 
 # Not a None only during a source file load.
 cur_file_facts: RelationFactSupport | None = None
 
 
-def load_file(path: Path, file_contents: bytes) -> LoadResult:
+def load_file(path: Path, file_contents: str) -> LoadResult:
+    filename = src.as_dyrel_filename(path)
+
+    lines = io.StringIO(file_contents, newline="").readlines()
+    linecache.cache[filename] = len(file_contents), None, lines, filename
+
     try:
-        code_obj = compile(file_contents, filename=f"dyrel:{path}", mode="exec")
-    except Exception:
-        traceback.print_exc()
-        return LoadFailure(SourceFileState.FAILED_TO_COMPILE)
+        code_obj = compile(file_contents, filename=filename, mode="exec")
+    except SyntaxError as exc:
+        return src.LoadFailure.from_syntax_error(exc)
+    except Exception as exc:
+        logger.warning(
+            "Compilation error other than SyntaxError in file '%s'", path, exc_info=True
+        )
+        return src.LoadFailure.from_generic_compilation_exception(exc)
 
     global cur_file_facts
 
@@ -187,9 +195,9 @@ def load_file(path: Path, file_contents: bytes) -> LoadResult:
 
     try:
         exec(code_obj, namespace)
-    except Exception:
-        traceback.print_exc()
-        return LoadFailure(SourceFileState.FAILED_TO_RUN)
+    except Exception as exc:
+        logger.info("Exec exception", exc_info=exc)
+        return src.LoadFailure.from_execution_exception(exc, filename)
     else:
         return LoadSuccess(
             facts=cur_file_facts,
