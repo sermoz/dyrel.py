@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import lsprotocol.types as lsp
 
-from dyrel.host.source import FILE_BY_PATH
+import dyrel.host.source as src
 
 if TYPE_CHECKING:
     from dyrel.lsp.client import LspClient
@@ -16,35 +16,36 @@ logger = logging.getLogger("dyrel.lsp")
 
 
 def publish_diagnostics(cli: LspClient, files: Collection[Path] | None = None):
-    from dyrel.host.source import ROOT_DIR
-
     for file in (
-        FILE_BY_PATH.values() if files is None else (FILE_BY_PATH[file] for file in files)
+        src.FILE_BY_PATH.values()
+        if files is None
+        else (src.FILE_BY_PATH[file] for file in files)
     ):
-        if file.compilation_failure is None:
-            diagnostics = []
-        else:
-            diagnostics = [
+        diagnostics = []
+
+        if file.load_failure:
+            diagnostics.append(
                 lsp.Diagnostic(
-                    range=lsp.Range(
-                        start=lsp.Position(
-                            line=file.compilation_failure.start_lineno,
-                            character=file.compilation_failure.start_offset,
-                        ),
-                        end=lsp.Position(
-                            line=file.compilation_failure.end_lineno,
-                            character=file.compilation_failure.end_offset,
-                        ),
-                    ),
-                    message=file.compilation_failure.message,
+                    range=file.load_failure.range.as_lsp(),
+                    message=file.load_failure.message,
                     severity=lsp.DiagnosticSeverity.Error,
-                    source="Dyrel engine",
+                    source="Dyrel",
+                    related_information=[
+                        lsp.DiagnosticRelatedInformation(
+                            message=errtrace.message,
+                            location=lsp.Location(
+                                uri=errtrace.path.as_uri(),
+                                range=errtrace.range.as_lsp(),
+                            ),
+                        )
+                        for errtrace in file.load_failure.trace or ()
+                    ],
                 )
-            ]
+            )
 
         notification = lsp.PublishDiagnosticsNotification(
             params=lsp.PublishDiagnosticsParams(
-                uri=(ROOT_DIR / file.path).absolute().as_uri(),
+                uri=(src.ROOT_DIR / file.path).absolute().as_uri(),
                 diagnostics=diagnostics,
             ),
         )
@@ -54,5 +55,5 @@ def publish_diagnostics(cli: LspClient, files: Collection[Path] | None = None):
     logger.info(
         "'%s': sent diagnostics for %d files",
         cli.name or "?",
-        len(files) if files is not None else len(FILE_BY_PATH),
+        len(files) if files is not None else len(src.FILE_BY_PATH),
     )

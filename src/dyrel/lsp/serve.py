@@ -170,24 +170,24 @@ async def read_headers(reader: asyncio.StreamReader) -> dict[bytes, bytes]:
     return headers
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(eq=False, slots=True)
 class RequestMessage:
     id: str | int | None
     method: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(eq=False, slots=True)
 class ResponseMessage:
     id: int  # this id is always ours, so it's an integer
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(eq=False, slots=True)
 class InvalidReplyableMessage:
     id: int | str | None
     message: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(eq=False, slots=True)
 class InvalidNonreplyableMessage:
     message: str
 

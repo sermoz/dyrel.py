@@ -76,7 +76,7 @@ LOGGING_CONFIG = {
     "handlers": {
         "console": {
             "class": "logging.StreamHandler",
-            "level": "DEBUG",
+            # "level": "DEBUG",
             "formatter": "default",
         },
     },
