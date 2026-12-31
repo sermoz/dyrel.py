@@ -6,7 +6,7 @@ readme = "README.md"
 authors = [
     { name = "Serhii Mozghovyi", email = "egnartsms@gmail.com" }
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "typing-extensions",
     "lsprotocol"
@@ -38,7 +38,7 @@ addopts = [
 [tool.ruff]
 line-length = 90
 indent-width = 4
-target-version = "py311"
+target-version = "py312"
 format.quote-style = "double"
 
 [tool.ruff.lint]

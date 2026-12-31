@@ -39,24 +39,24 @@ FAMILY = {
 
 # r += r.man(v.person) <= (proxy(FAMILY)[v.person][0] == True,)
 
-r += r.father(v.Father).child(v.Child) << (
-    (v, v.Father, v) == proxy(FAMILY)[v.Child],
-    # pass
+r += r.father(v.father).child(v.child) <= (
+    v.pack == proxy(FAMILY)[v.child],
+    (v, v.father, v) == v.pack,
 )
 
 
-r += r.mother(v.Mother).child(v.Child) << (
-    # dyrel: body
-    (v, v, v.Mother) == proxy(FAMILY)[v.Child],
+r += r.mother(v.mother).child(v.child) <= (
+    v.pack == proxy(FAMILY)[v.child],
+    (v, v, v.mother) == v.pack,
 )
 
 
-r += r.parent(v.Parent).child(v.Child) << (
-    # dyrel: body
-    r.father(v.Parent).child(v.Child),
-)
+# r += r.parent(v.Parent).child(v.Child) <= (
+#     # dyrel: body
+#     r.father(v.Parent).child(v.Child),
+# )
 
-r += r.parent(v.Parent).child(v.Child) << (
-    # dyrel: body
-    r.mother(v.Parent).child(v.Child),
-)
+# r += r.parent(v.Parent).child(v.Child) <= (
+#     # dyrel: body
+#     r.mother(v.Parent).child(v.Child),
+# )

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING
 
 from typing_extensions import Sentinel
 
@@ -80,7 +80,7 @@ class RelApp:
 
 # This is how we represent fact support counts for multiple relations, and also the delta
 # of it.
-RelationFactSupport: TypeAlias = defaultdict[Relation, Counter[Record]]
+type RelationFactSupport = defaultdict[Relation, Counter[Record]]
 
 
 # When a slice is created, it's put here. Then it's fully initialized on first use and
@@ -237,7 +237,7 @@ class Version:
 STALE_QUERIES = set()
 
 # Per a single source file, a query name and the target slice should be unique.
-QueryKey: TypeAlias = tuple[str, Slice]
+type QueryKey = tuple[str, Slice]
 
 
 @dataclass(eq=False, repr=False, slots=True)
