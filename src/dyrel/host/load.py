@@ -20,7 +20,7 @@ logger = logging.getLogger("dyrel")
 
 
 if TYPE_CHECKING:
-    from dyrel.dsl import RelAppLink, Val
+    from dyrel.build import RelAppLink, Val
     from dyrel.relation import RelationFactSupport
 
 

@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING, TypeAlias
 
 from typing_extensions import Sentinel
 
-from dyrel.dsl import Val, Var, chain_args, chain_arity, chain_signature
+from dyrel.build import Val, Var, chain_args, chain_arity, chain_signature
 
 if TYPE_CHECKING:
-    from dyrel.dsl import RelAppLink
+    from dyrel.build import RelAppLink
 
 
 class Record(tuple):
@@ -113,7 +113,7 @@ class Slice:
 
         Ignore var duplicates: all vars are treated as wildcards, independent of names.
         """
-        return app.rel.slice_for_mask(SliceMask.by_rel_app(app))
+        return app.rel.slice_for_mask(SliceMask.from_rel_app(app))
 
     @property
     def is_unfilled(self) -> bool:
@@ -143,14 +143,10 @@ class Slice:
     def get_current_version(self: Slice) -> Version:
         if self.latest_version is None:
             self.latest_version = Version()
-            return self.latest_version
-
-        if self.latest_version.is_clean:
-            return self.latest_version
-
-        new_latest = Version()
-        self.latest_version.next = new_latest
-        self.latest_version = new_latest
+        elif self.latest_version.is_clean:
+            pass
+        else:
+            self.latest_version.next = self.latest_version = Version()
 
         return self.latest_version
 
@@ -168,7 +164,7 @@ class SliceMask(tuple):
         return sum(1 for item in self if item is FREE_ARG)
 
     @staticmethod
-    def by_rel_app(rel_app: RelApp) -> SliceMask:
+    def from_rel_app(rel_app: RelApp) -> SliceMask:
         """Treat all the variables in 'rel_app' as wildcards. Don't check for dups."""
         return SliceMask(
             FREE_ARG if isinstance(arg, Var) else arg.value for arg in rel_app.args
@@ -223,7 +219,7 @@ class Version:
             assert rec not in self.gone, "Cannot remove same record twice"
             self.gone.add(rec)
 
-    def ensure_unchained(self: Version):
+    def ensure_unchained(self):
         if self.next is None:
             return
 
